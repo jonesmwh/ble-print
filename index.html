@@ -1,0 +1,151 @@
+<!doctype html><html><head><meta charset="utf-8"><title>M02 Pro printer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>
+:root{color-scheme:light dark;--bg:#f3f2ee;--card:#fff;--ink:#1c1c1a;--dim:#66645e;--line:#d9d6cd;--go:#1c1c1a;--goink:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#161614;--card:#232320;--ink:#f1efe8;--dim:#a5a298;--line:#3b3a35;--go:#f1efe8;--goink:#161614}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 -apple-system,system-ui,sans-serif;padding:16px 16px 190px}
+#paper{background:#fff;border:1px solid var(--line);min-height:180px;display:flex;align-items:center;justify-content:center;color:#66645e;text-align:center}
+canvas{width:100%;display:none}
+#size{color:var(--dim);font-size:14px;margin:8px 0 16px;min-height:20px}
+.row{display:flex;gap:8px;margin:0 0 12px}
+button,label.b,select{flex:1;min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;text-align:center;display:flex;align-items:center;justify-content:center;padding:0 10px}
+label.f{display:block;font-size:15px;color:var(--dim);margin:0 0 12px}
+label.f select,label.f input{width:100%;margin-top:4px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px}
+#bar{position:fixed;left:0;right:0;bottom:0;background:var(--bg);border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom))}
+#print{width:100%;background:var(--go);color:var(--goink);border:0;font-weight:600;min-height:52px}
+button:disabled{opacity:.4}
+#msg{font-size:15px;min-height:42px;margin-bottom:8px}
+</style></head><body>
+<div id="paper"><span id="hint">Choose a photo to see<br>how it will print</span><canvas id="c"></canvas></div>
+<div id="size"></div>
+<div class="row"><label class="b">Choose photo<input type="file" id="file" accept="image/*"></label><button id="rot">Rotate</button></div>
+<label class="f">Style<select id="style"><option value="photo">Photo (dithered)</option><option value="line">Line art, text or QR (crisp)</option></select></label>
+<label class="f">Lightness<input type="range" id="gamma" min="0.6" max="2.4" step="0.1" value="1.3"></label>
+<label class="f">Blank borders<select id="trim"><option value="">Keep</option><option value="1">Trim, so the content fills the paper</option></select></label>
+<label class="f">Print width<select id="width"><option value="624">624 dots: edge to edge on 53 mm paper</option><option value="576">576 dots: 48 mm, if 624 gets cut off</option></select></label>
+<button id="ruler" style="width:100%">Print width ruler</button>
+<div id="bar"><div id="msg" role="status">Print the ruler first to check your width.</div><button id="print" disabled>Print</button></div>
+<script>
+var $=function(i){return document.getElementById(i)},src=null,rot=0,bits=null,busy=false,timer=0;
+window.say=function(t){$("msg").textContent=t};
+function canvas(w,h){var c=document.createElement("canvas");c.width=w;c.height=h;return c}
+function grey(ctx,w,h){var d=ctx.getImageData(0,0,w,h).data,g=new Float32Array(w*h);
+  for(var i=0;i<g.length;i++)g[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];return g}
+function upright(){ // rotated copy on white, at most 2000 px on the long side
+  var s=Math.min(1,2000/Math.max(src.width,src.height)),w=Math.max(1,Math.round(src.width*s)),h=Math.max(1,Math.round(src.height*s));
+  var q=rot%2,c=canvas(q?h:w,q?w:h),x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);
+  x.translate(c.width/2,c.height/2);x.rotate(rot*Math.PI/2);x.drawImage(src,-w/2,-h/2,w,h);return c}
+function bounds(c){var w=c.width,h=c.height,g=grey(c.getContext("2d"),w,h),a=w,b=h,r=-1,m=-1;
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++)if(g[y*w+x]<245){if(x<a)a=x;if(x>r)r=x;if(y<b)b=y;if(y>m)m=y}
+  return r<0?[0,0,w,h]:[a,b,r-a+1,m-b+1]}
+function render(){
+  if(!src)return;
+  var W=+$("width").value,u=upright(),b=$("trim").value?bounds(u):[0,0,u.width,u.height];
+  var H=Math.max(1,Math.round(b[3]*W/b[2]));
+  if(H>12000){bits=null;$("print").disabled=true;say("That would be over a metre long. Try Rotate.");return}
+  var c=canvas(W,H),x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,W,H);x.imageSmoothingQuality="high";
+  x.drawImage(u,b[0],b[1],b[2],b[3],0,0,W,H);
+  var g=grey(x,W,H),n=W*H,line=$("style").value=="line",e=1/+$("gamma").value,out=new Uint8Array(n),i;
+  if(line){var t=230-70*+$("gamma").value*.8;for(i=0;i<n;i++)out[i]=g[i]<t?1:0}
+  else{
+    var hist=new Uint32Array(256),k=0,lo=0,hi=255;for(i=0;i<n;i++)hist[g[i]|0]++;
+    for(;lo<255&&(k+=hist[lo])<n*.005;lo++);for(k=0;hi>0&&(k+=hist[hi])<n*.005;hi--);
+    if(hi<=lo){lo=0;hi=255}
+    for(i=0;i<n;i++)g[i]=255*Math.pow(Math.min(1,Math.max(0,(g[i]-lo)/(hi-lo))),e);
+    for(var y=0;y<H;y++)for(var X=0;X<W;X++){i=y*W+X;var v=g[i]<128?0:255,d=g[i]-v;out[i]=v?0:1;
+      if(X+1<W)g[i+1]+=d*7/16;
+      if(y+1<H){if(X)g[i+W-1]+=d*3/16;g[i+W]+=d*5/16;if(X+1<W)g[i+W+1]+=d/16}}
+  }
+  bits={w:W,h:H,px:out};
+  var s=$("c"),im;s.width=W;s.height=H;im=s.getContext("2d").createImageData(W,H);
+  for(i=0;i<n;i++){im.data[4*i]=im.data[4*i+1]=im.data[4*i+2]=out[i]?0:255;im.data[4*i+3]=255}
+  s.getContext("2d").putImageData(im,0,0);s.style.display="block";$("hint").style.display="none";
+  $("size").textContent="Prints "+(W/300*2.54).toFixed(1)+" x "+(H/300*2.54).toFixed(1)+" cm";
+  if(!busy)$("print").disabled=false}
+function later(){clearTimeout(timer);timer=setTimeout(render,120)}
+function makeRuler(){var W=+$("width").value,H=190,c=canvas(W,H),x=c.getContext("2d"),i;
+  x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";x.fillRect(0,10,W,3);
+  for(i=0;i<W;i+=12)x.fillRect(i,10,2,i%48?20:46);
+  x.font="bold 20px sans-serif";x.textAlign="center";for(i=48;i<W-24;i+=48)x.fillText(i,i,78);
+  x.fillRect(0,95,8,85);x.fillRect(W-8,95,8,85);
+  x.textAlign="left";x.fillText("< LEFT EDGE",18,145);x.textAlign="right";x.fillText("RIGHT EDGE "+W+" >",W-18,145);
+  var g=grey(x,W,H),o=new Uint8Array(W*H);for(i=0;i<o.length;i++)o[i]=g[i]<128?1:0;return{w:W,h:H,px:o}}
+function pack(b){var r=b.w/8,o=new Uint8Array(r*b.h),s="",i;
+  for(var y=0;y<b.h;y++)for(var x=0;x<b.w;x++)if(b.px[y*b.w+x])o[y*r+(x>>3)]|=128>>(x&7);
+  for(i=0;i<o.length;i+=8192)s+=String.fromCharCode.apply(null,o.subarray(i,i+8192));return btoa(s)}
+// ---- Bluetooth. Only sends commands other projects have used on a real M02 Pro.
+// Don't add other "1F 11 xx" codes: unknown ones have permanently broken a sibling model.
+var SVC="0000ff00-0000-1000-8000-00805f9b34fb",WR="0000ff02-0000-1000-8000-00805f9b34fb",NT="0000ff03-0000-1000-8000-00805f9b34fb";
+// Bluefy reports ids as "FF02"; Chrome uses the long lowercase form. Compare them in one shape.
+function norm(u){u=String(u).toLowerCase();return u.length==4?"0000"+u+"-0000-1000-8000-00805f9b34fb":u.length==8?u+"-0000-1000-8000-00805f9b34fb":u}
+// Bluefy sometimes rejects with a bare number, so always name the step that failed.
+function why(e){return e&&e.message?e.message:"code "+e}
+function within(p,ms,what){return new Promise(function(ok,no){var t=setTimeout(function(){no(Error(what+": no answer"))},ms);
+  p.then(function(v){clearTimeout(t);ok(v)},function(e){clearTimeout(t);no(Error(what+": "+why(e)))})})}
+async function pick(direct,list,id,what){ // ask by id first, then search everything
+  try{var x=await within(direct(),8000,what);if(x)return x}catch(e){}
+  var all=await within(list(),8000,what),seen=[];
+  for(var i=0;i<all.length;i++){if(norm(all[i].uuid)==id)return all[i];seen.push(all[i].uuid)}
+  throw Error(what+" not found (saw "+(seen.join(", ")||"nothing")+")")}
+var device=null,write=null,listening=false,credits=0,finished=false;
+function sleep(ms){return new Promise(function(f){setTimeout(f,ms)})}
+function onReply(e){var v=e.target&&e.target.value,s="";if(!v)return;if(!v.getUint8)v=new DataView(v.buffer||v);for(var i=0;i<v.byteLength;i++)s+=("0"+v.getUint8(i).toString(16)).slice(-2);
+  if(s=="0101")credits++;else if(s.indexOf("1a0f0c")>=0)finished=true}
+async function connect(){
+  if(device&&device.gatt.connected&&write)return;
+  if(!navigator.bluetooth)throw Error("This browser has no Bluetooth. Open this page in Bluefy.");
+  if(!device){say("Pick M02 Pro in the list...");
+    // Show every device: Bluefy's filtered list came up without the printer.
+    try{device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC]})}
+    catch(e){throw Error("No printer picked ("+why(e)+"). Tap again and choose M02 Pro.")}}
+  write=null;listening=false;
+  try{
+    var g;
+    for(var go=1;;go++){say(go>1?"Connecting, second try...":"Connecting...");
+      try{g=await within(device.gatt.connect(),15000,"Connection");break}
+      catch(e){try{device.gatt.disconnect()}catch(_){}if(go>1)throw e;await sleep(1000)}}
+    g=g&&g.getPrimaryService?g:device.gatt;
+    var s=await pick(function(){return g.getPrimaryService(SVC)},function(){return g.getPrimaryServices()},SVC,"Print service");
+    var w=await pick(function(){return s.getCharacteristic(WR)},function(){return s.getCharacteristics()},WR,"Print channel");
+    try{var n=await pick(function(){return s.getCharacteristic(NT)},function(){return s.getCharacteristics()},NT,"Reply channel");
+      n.addEventListener("characteristicvaluechanged",onReply);
+      await within(n.startNotifications(),8000,"Replies");listening=true}catch(e){} // no replies: fixed pacing
+    write=w
+  }catch(e){try{device.gatt.disconnect()}catch(_){}device=null;
+    throw Error(why(e)+". Force-quit the Phomemo app, switch the printer off and on, then try again.")}}
+async function put(part){
+  if(write.writeValueWithoutResponse){try{return await write.writeValueWithoutResponse(part)}catch(e){if(!write.writeValue)throw Error("Sending: "+why(e))}}
+  try{return await write.writeValue(part)}catch(e){throw Error("Sending: "+why(e))}}
+function job(b){var r=b.w/8,o=[27,64,31,17,2,4,27,97,b.w<624?1:0],raw=atob(pack(b));
+  for(var t=0;t<b.h;t+=255){var n=Math.min(255,b.h-t);o.push(29,118,48,0,r,0,n,0);
+    for(var i=t*r;i<(t+n)*r;i++)o.push(raw.charCodeAt(i))}
+  o.push(27,100,3);return new Uint8Array(o)}
+async function transmit(b){
+  var j=job(b),size=listening?182:128,paced=listening,shown=-1,t;credits=4;finished=false;
+  for(var i=0;i<j.length;){
+    if(paced){for(t=Date.now();credits<1&&Date.now()-t<1500;)await sleep(4);if(credits>0)credits--;else{paced=false;size=128}}
+    if(!paced)await sleep(30);
+    if(!device.gatt.connected)throw Error("The printer disconnected. Check its battery and paper.");
+    var part=j.slice(i,i+size);
+    await put(part);
+    var p=Math.floor(Math.min(1,(i+=part.length)/j.length)*20)*5;if(p!=shown)say("Printing "+(shown=p)+"%")}
+  finished=false;var limit=listening?10000+b.h*40:4000;
+  for(t=Date.now();!finished&&Date.now()-t<limit;)await sleep(50);
+  return finished?"Printed.":listening?"Sent, but the printer didn't confirm. Check paper and battery.":"Sent to the printer."}
+async function send(b){
+  if(busy||!b)return;busy=true;$("print").disabled=$("ruler").disabled=true;
+  try{await connect();say(await transmit(b))}catch(e){say("Problem: "+why(e))}
+  busy=false;$("ruler").disabled=false;$("print").disabled=!bits}
+$("file").onchange=function(){var f=this.files[0];if(!f)return;var im=new Image(),rd=new FileReader();
+  im.onload=function(){src=im;rot=0;render();if(!busy&&bits)say("Ready to print.")};
+  im.onerror=function(){say("Couldn't open that image.")};
+  rd.onload=function(){im.src=rd.result};rd.readAsDataURL(f);this.value=""};
+$("rot").onclick=function(){rot=(rot+1)%4;render()};
+$("style").onchange=$("trim").onchange=$("width").onchange=render;$("gamma").oninput=later;
+$("print").onclick=function(){clearTimeout(timer);render();send(bits)};$("ruler").onclick=function(){send(makeRuler())};
+if(!navigator.bluetooth)say("Open this page in Bluefy: this browser has no Bluetooth.");
+try{$("width").value=localStorage.getItem("w")||"624"}catch(e){}
+$("width").addEventListener("change",function(){try{localStorage.setItem("w",this.value)}catch(e){}});
+</script></body></html>
