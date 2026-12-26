@@ -228,7 +228,7 @@ async function pick(direct,list,id,what){ // ask by id first, then search everyt
 var device=null,write=null,listening=false,credits=0,finished=false;
 function sleep(ms){return new Promise(function(f){setTimeout(f,ms)})}
 function onReply(e){var v=e.target&&e.target.value,s="";if(!v)return;if(!v.getUint8)v=new DataView(v.buffer||v);for(var i=0;i<v.byteLength;i++)s+=("0"+v.getUint8(i).toString(16)).slice(-2);
-  if(s=="0101")credits++;else if(s.indexOf("1a0f0c")>=0)finished=true}
+  if(/^(0101)+$/.test(s)){credits=Math.min(4,credits+s.length/4);heard=true;if(wake)wake()}else if(s.indexOf("1a0f0c")>=0)finished=true}
 async function connect(){
   if(device&&device.gatt.connected&&write)return;
   if(!navigator.bluetooth)throw Error("This browser has no Bluetooth. Open this page in Bluefy.");
@@ -258,18 +258,29 @@ function job(b){var r=b.w/8,o=[27,64,31,17,2,4,27,97,b.w<624?1:0],raw=atob(pack(
   for(var t=0;t<b.h;t+=255){var n=Math.min(255,b.h-t);o.push(29,118,48,0,r,0,n,0);
     for(var i=t*r;i<(t+n)*r;i++)o.push(raw.charCodeAt(i))}
   o.push(27,100,3);return new Uint8Array(o)}
+// The head must never run dry: if data arrives below about 7 KB/s the paper stops and starts, which
+// prints as dark and light bands. So send the moment the printer has room, with no polling.
+var wake=null,heard=false;
+function room(ms){if(credits>0)return Promise.resolve(true);
+  return new Promise(function(ok){var t=setTimeout(function(){wake=null;ok(false)},ms);wake=function(){clearTimeout(t);wake=null;ok(true)}})}
 async function transmit(b){
-  var j=job(b),size=listening?182:128,paced=listening,shown=-1,t;credits=4;finished=false;
+  var j=job(b),paced=listening,shown=-1,t,start=Date.now(),next=start,waits=0;credits=4;finished=heard=false;
   for(var i=0;i<j.length;){
-    if(paced){for(t=Date.now();credits<1&&Date.now()-t<1500;)await sleep(4);if(credits>0)credits--;else{paced=false;size=128}}
-    if(!paced)await sleep(30);
+    if(paced){
+      if(credits<1){t=Date.now();
+        // once it has replied, silence means it is busy (often cooling), so wait rather than push on blindly
+        if(!await room(heard?8000:1500))paced=false;
+        if(Date.now()-t>150)waits++}
+      if(paced)credits--}
+    if(!paced){next=Math.max(next+20,Date.now()-20);t=next-Date.now();if(t>0)await sleep(t)} // 128 bytes every 20 ms
     if(!device.gatt.connected)throw Error("The printer disconnected. Check its battery and paper.");
-    var part=j.slice(i,i+size);
+    var part=j.subarray(i,i+(paced?182:128));part=part.slice();
     await put(part);
     var p=Math.floor(Math.min(1,(i+=part.length)/j.length)*20)*5;if(p!=shown)say("Printing "+(shown=p)+"%")}
+  var rate=(j.length/Math.max(1,Date.now()-start)).toFixed(1)+" KB/s, "+(paced?"printer-paced":"timed")+(waits?", "+waits+" pause"+(waits>1?"s":""):"");
   finished=false;var limit=listening?10000+b.h*40:4000;
   for(t=Date.now();!finished&&Date.now()-t<limit;)await sleep(50);
-  return finished?"Printed.":listening?"Sent, but the printer didn't confirm. Check paper and battery.":"Sent to the printer."}
+  return(finished?"Printed":listening?"Sent, but the printer didn't confirm. Check paper and battery":"Sent to the printer")+" ("+rate+")."}
 async function send(b){
   if(busy||!b)return;busy=true;$("print").disabled=$("ruler").disabled=true;
   try{await connect();say(await transmit(b))}catch(e){say("Problem: "+why(e))}
