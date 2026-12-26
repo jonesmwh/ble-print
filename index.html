@@ -12,7 +12,7 @@ canvas{max-width:100%;max-height:56vh;display:none;touch-action:none;-webkit-use
 #top{margin:-16px -16px 12px;padding:12px 16px 8px;background:var(--bg)}
 #info{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:4px}
 #size{color:var(--dim);font-size:14px}
-#pin{flex:none;min-height:44px;border:0;background:none;color:var(--ink);font-size:14px;text-decoration:underline;padding:0 0 0 12px}
+.t{flex:none;display:inline-block;min-height:44px;border:0;background:none;color:var(--ink);font-size:14px;text-decoration:underline;padding:0 0 0 12px}
 .pinned #top{position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line)}
 .pinned #paper{min-height:120px}
 .pinned canvas{max-height:36vh}
@@ -27,54 +27,75 @@ button:disabled{opacity:.4}
 #msg{font-size:15px;min-height:21px;margin-bottom:8px}
 </style></head><body>
 <div id="top"><div id="paper"><span id="hint">Choose a photo to see<br>how it will print</span><canvas id="c"></canvas></div>
-<div id="info"><div id="size"></div><button id="pin" aria-pressed="true">Unpin picture</button></div></div>
-<div class="row"><label class="b">Choose photo<input type="file" id="file" accept="image/*"></label><button id="paste">Paste</button></div>
+<div id="info"><div id="size"></div><span><button class="t" id="clear" disabled>Clear</button><button class="t" id="pin" aria-pressed="true">Unpin picture</button></span></div></div>
+<div class="row"><label class="b">Add photo<input type="file" id="file" accept="image/*"></label><button id="paste">Paste</button></div>
 <div id="drop" contenteditable="true" role="textbox" aria-label="Paste a picture here"></div>
-<div class="row"><button id="rot">Turn 90&deg;</button><button id="reset">Reset position</button></div>
+<div class="row"><button id="rot">Turn 90&deg;</button><button id="flip">Flip</button><button id="reset">Reset</button></div>
+<div class="row" id="many" style="display:none"><button id="dup">Duplicate</button><button id="front">To front</button><button id="del">Remove</button></div>
 <label class="f">Style<select id="style"><option value="photo">Photo (Floyd-Steinberg)</option><option value="atkinson">Atkinson (punchy, clean whites)</option><option value="blue">Blue noise (film grain)</option><option value="bayer">Bayer grid (retro game)</option><option value="engrave">Engraved lines (banknote)</option><option value="comic">Comic book (ink lines and dots)</option><option value="line">Line art, text or QR (crisp)</option></select></label>
 <label class="f" id="fineRow" style="display:none">Detail: bold to fine<input type="range" id="fine" min="0" max="1" step="0.05" value="0.8"></label>
 <label class="f">Background, behind cut-outs<select id="bg"><option value="">None (white)</option><option value="burst">Burst rays</option><option value="speed">Speed lines</option><option value="dots">Fading dots</option><option value="pow">Pow! star</option></select></label>
+<label class="f">Outline round cut-outs<select id="edge"><option value="1">White edge, black line (sticker look)</option><option value="">None</option></select></label>
 <label class="f">Panel shape<select id="shape"><option value="0">Match the picture</option><option value="1">Square</option><option value="1.333">Tall</option><option value="0.75">Wide</option></select></label>
-<label class="f">Caption box (optional)<input type="text" id="cap" maxlength="120" placeholder="Meanwhile, in Kingston..." autocomplete="off" style="min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;padding:0 12px"></label>
+<label class="f">Caption box (optional): drag it on the picture to move it<input type="text" id="cap" maxlength="120" placeholder="Meanwhile, in Kingston..." autocomplete="off" style="min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;padding:0 12px"></label>
 <label class="f">Lightness<input type="range" id="gamma" min="0.6" max="2.4" step="0.1" value="1.3"></label>
 <label class="f">Blank borders<select id="trim"><option value="">Keep</option><option value="1">Trim, so the content fills the paper</option></select></label>
-<label class="f">Print power<select id="power"><option value="low">Low: less heat, solid black thinned</option><option value="normal">Normal: darkest</option></select></label>
-<label class="f">Sending speed<select id="speed"><option value="gentle">Gentle: safest, may show faint bands</option><option value="fast">Fast: smoother, if your printer copes</option></select></label>
 <label class="f">Print width<select id="width"><option value="576">576 dots: 48 mm, full width</option><option value="624">624 dots: only if your ruler shows it fits</option></select></label>
-<div class="row"><button id="ruler">Print width ruler</button><button id="ptest">Print power test</button></div>
+<button id="ruler" style="width:100%">Print width ruler</button>
 <details id="dbg"><summary style="min-height:44px;padding:10px 0;font-size:15px">Debug log</summary>
 <div class="row"><button id="check">Check printer</button><button id="copylog">Copy log</button><button id="clearlog">Clear</button></div>
 <textarea id="log" readonly aria-label="Debug log" style="width:100%;height:240px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:12px/1.45 ui-monospace,Menlo,monospace;padding:8px"></textarea></details>
 <div id="bar"><div id="msg" role="status">Print the ruler first to check your width.</div><button id="print" disabled>Print</button></div>
 <script>
-var $=function(i){return document.getElementById(i)},pic=null,cutout=false,rot=0,T={x:.5,y:.5,s:1,a:0},bits=null,busy=false,timer=0;
+var $=function(i){return document.getElementById(i)},layers=[],cur=null,cleared=null,backing=null,bits=null,busy=false,timer=0;
 window.say=function(t){$("msg").textContent=t};
 function canvas(w,h){var c=document.createElement("canvas");c.width=w;c.height=h;return c}
 function grey(ctx,w,h){var d=ctx.getImageData(0,0,w,h).data,g=new Float32Array(w*h);
   for(var i=0;i<g.length;i++)g[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];return g}
-function bounds(c){ // box around everything that isn't transparent or near-white
+function bounds(c,cutout){ // box around everything that isn't transparent or near-white
   var w=c.width,h=c.height,d=c.getContext("2d").getImageData(0,0,w,h).data,a=w,b=h,r=-1,m=-1;
   for(var y=0,i=0;y<h;y++)for(var x=0;x<w;x++,i+=4)if(d[i+3]>40&&(cutout||.299*d[i]+.587*d[i+1]+.114*d[i+2]<245)){if(x<a)a=x;if(x>r)r=x;if(y<b)b=y;if(y>m)m=y}
   return r<0?[0,0,w,h]:[a,b,r-a+1,m-b+1]}
-var full=null;
-function take(im){ // new picture: keep transparency, at most 2000 px on the long side
+// Layers, bottom first. An ordinary photo is always the bottom one; cut-outs stack on top of it.
+var SPOTS=[[.72,.62],[.28,.62],[.5,.36],[.76,.34],[.24,.34],[.5,.7]];
+function add(l){ // put a layer in and select it
+  if(!l.cutout){if(layers[0]&&!layers[0].cutout)layers.shift();layers.unshift(l)}
+  else{if(layers.length){var q=SPOTS[(layers.length-1)%SPOTS.length];l.T={x:q[0],y:q[1],s:.55,a:0}}layers.push(l)}
+  cur=l;cleared=null}
+function take(im){ // new picture: keep transparency, at most 1600 px on the long side
   var w=im.naturalWidth||im.width,h=im.naturalHeight||im.height;if(!w||!h){say("Couldn't open that image.");return}
-  var s=Math.min(1,2000/Math.max(w,h));full=canvas(Math.max(1,Math.round(w*s)),Math.max(1,Math.round(h*s)));
+  var s=Math.min(1,1600/Math.max(w,h)),full=canvas(Math.max(1,Math.round(w*s)),Math.max(1,Math.round(h*s)));
   full.getContext("2d").drawImage(im,0,0,full.width,full.height);
   var d=full.getContext("2d").getImageData(0,0,full.width,full.height).data,n=0;for(var i=3;i<d.length;i+=4)if(d[i]<128)n++;
-  cutout=n>d.length/4*.01;rot=0;T={x:.5,y:.5,s:1,a:0};crop();render();
-  if(!busy&&bits)say(cutout?"Cut-out ready. Drag, pinch or twist it to place it.":"Ready. Drag, pinch or twist the picture to place it.")}
-function crop(){if(!full)return;var b=cutout||$("trim").value?bounds(full):[0,0,full.width,full.height];
-  pic=canvas(b[2],b[3]);pic.getContext("2d").drawImage(full,b[0],b[1],b[2],b[3],0,0,b[2],b[3])}
-function panel(){var W=+$("width").value,q=rot%2,pw=q?pic.height:pic.width,ph=q?pic.width:pic.height,k=+$("shape").value;
-  var H=Math.max(8,Math.round(k?W*k:W*ph/pw)),fit=cutout?Math.min(W/pw,H/ph)*($("bg").value?.88:1):Math.max(W/pw,H/ph);
-  return{W:W,H:H,fit:fit}}
-function place(x,f){ // draw the picture where the fingers put it
-  x.save();x.imageSmoothingQuality="high";x.translate(T.x*f.W,T.y*f.H);x.rotate(rot*Math.PI/2+T.a);x.scale(f.fit*T.s,f.fit*T.s);
-  x.drawImage(pic,-pic.width/2,-pic.height/2);x.restore()}
+  var l={full:full,cutout:n>d.length/4*.01,rot:0,flip:false,T:{x:.5,y:.5,s:1,a:0}};
+  if(l.cutout&&layers.length>=8){if(!busy)say("That's the limit of 8 pictures. Remove one first.");return}
+  var swap=!l.cutout&&layers[0]&&!layers[0].cutout;
+  crop(l);add(l);render();
+  if(!busy&&bits)say(!l.cutout?(swap?"Background photo swapped.":"Ready. Paste cut-outs to add them on top."):layers.length>1?"Added. Tap a cut-out to select it, then drag, pinch or twist.":"Cut-out ready. Move it, or paste another.")}
+function crop(l){var b=l.cutout||$("trim").value?bounds(l.full,l.cutout):[0,0,l.full.width,l.full.height];
+  l.pic=canvas(b[2],b[3]);l.pic.getContext("2d").drawImage(l.full,b[0],b[1],b[2],b[3],0,0,b[2],b[3])}
+function sides(l){var q=l.rot%2;return[q?l.pic.height:l.pic.width,q?l.pic.width:l.pic.height]}
+function panel(){var W=+$("width").value,s=sides(layers[0]),k=+$("shape").value; // the bottom picture sets the panel's shape
+  return{W:W,H:Math.max(8,Math.round(k?W*k:W*s[1]/s[0]))}}
+function fit(l,f){var s=sides(l);return l.cutout?Math.min(f.W/s[0],f.H/s[1])*($("bg").value?.88:1):Math.max(f.W/s[0],f.H/s[1])}
+function place(x,f,l){ // draw one picture where the fingers put it
+  var k=fit(l,f)*l.T.s;x.save();x.imageSmoothingQuality="high";x.translate(l.T.x*f.W,l.T.y*f.H);x.rotate(l.rot*Math.PI/2+l.T.a);x.scale(l.flip?-k:k,k);
+  x.drawImage(l.pic,-l.pic.width/2,-l.pic.height/2);x.restore()}
+function marker(x,f){ // dashed box round the selected picture: on screen only, never printed
+  if(layers.length<2||!cur)return;var k=fit(cur,f)*cur.T.s,w=cur.pic.width*k+16,h=cur.pic.height*k+16;
+  x.save();x.translate(cur.T.x*f.W,cur.T.y*f.H);x.rotate(cur.rot*Math.PI/2+cur.T.a);x.lineWidth=5;x.strokeStyle="#fff";x.strokeRect(-w/2,-h/2,w,h);x.strokeStyle="#0a7aff";x.setLineDash([16,10]);x.strokeRect(-w/2,-h/2,w,h);x.restore()}
 function rough(){ // quick preview while fingers are moving
-  if(!pic)return;var f=panel();if(f.H>12000)return;var s=$("c"),x=s.getContext("2d");if(s.width!=f.W||s.height!=f.H){s.width=f.W;s.height=f.H}
-  x.fillStyle="#fff";x.fillRect(0,0,f.W,f.H);place(x,f)}
+  if(!layers.length)return;var f=panel();if(f.H>12000)return;var s=$("c"),x=s.getContext("2d");if(s.width!=f.W||s.height!=f.H){s.width=f.W;s.height=f.H}
+  x.fillStyle="#fff";x.fillRect(0,0,f.W,f.H);if($("bg").value&&backing&&backing.width==f.W&&backing.height==f.H){x.globalAlpha=.35;x.drawImage(backing,0,0);x.globalAlpha=1}
+  layers.forEach(function(l){place(x,f,l)});marker(x,f);var c=lettering(f.W,f.H);if(c)x.drawImage(c,capBox.x,capBox.y)}
+function hit(px,py,f){ // topmost cut-out under a point, or the bottom photo
+  for(var i=layers.length-1;i>=0;i--){var l=layers[i],k=fit(l,f)*l.T.s,a=-(l.rot*Math.PI/2+l.T.a),dx=px-l.T.x*f.W,dy=py-l.T.y*f.H;
+    var u=(dx*Math.cos(a)-dy*Math.sin(a))/k*(l.flip?-1:1)+l.pic.width/2,v=(dx*Math.sin(a)+dy*Math.cos(a))/k+l.pic.height/2;
+    if(u>=0&&v>=0&&u<l.pic.width&&v<l.pic.height&&l.pic.getContext("2d").getImageData(u|0,v|0,1,1).data[3]>60)return l}
+  return null}
+function tools(){$("many").style.display=layers.length?"flex":"none";$("clear").disabled=!layers.length&&!cleared;$("clear").textContent=!layers.length&&cleared?"Undo clear":"Clear";
+  ["rot","flip","reset"].forEach(function(k){$(k).disabled=!cur})}
+function blank(){bits=null;$("c").style.display="none";$("hint").style.display="";$("size").textContent="";$("print").disabled=true}
 // ---- Backgrounds
 function backdrop(kind,W,H,cx,cy){
   var o=new Uint8Array(W*H),c=canvas(W,H),x=c.getContext("2d"),R=Math.hypot(W,H),i,X,Y,seed=7;
@@ -136,16 +157,20 @@ function comic(g,W,H,e,m,N){
     var u=(x+y)*q/C,w=(x-y)*q/C;u-=Math.round(u);w-=Math.round(w);
     if(u*u+w*w<cover/Math.PI)out[i]=1}
   return out}
-function caption(out,W,H){ // boxed lettering, top left
-  var t=$("cap").value.trim().toUpperCase();if(!t)return;
-  var c=canvas(W,H),x=c.getContext("2d"),size=30,lines=[],line="",i;
-  x.font="bold "+size+"px 'Chalkboard SE','Marker Felt','Comic Sans MS',sans-serif";
+var C={x:0,y:0},capBox=null; // caption position: 0 to 1 across the free space, so 0,0 is the top left corner
+function lettering(W,H){ // the caption as its own little picture
+  var t=$("cap").value.trim().toUpperCase();if(!t)return null;
+  var font="bold 30px 'Chalkboard SE','Marker Felt','Comic Sans MS',sans-serif",x=canvas(8,8).getContext("2d"),lines=[],line="",bw=0;x.font=font;
   t.split(/\s+/).forEach(function(word){var next=line?line+" "+word:word;if(line&&x.measureText(next).width>W*.8){lines.push(line);line=word}else line=next});lines.push(line);
-  var bw=0;lines.forEach(function(l){bw=Math.max(bw,x.measureText(l).width)});
-  bw=Math.min(W,Math.ceil(bw)+36);var bh=Math.min(H,lines.length*36+22);
+  lines.forEach(function(l){bw=Math.max(bw,x.measureText(l).width)});
+  bw=Math.min(W,Math.ceil(bw)+36);var bh=Math.min(H,lines.length*36+22),c=canvas(bw,bh);x=c.getContext("2d");x.font=font;
   x.fillStyle="#000";x.fillRect(0,0,bw,bh);x.fillStyle="#fff";x.fillRect(5,5,bw-10,bh-10);x.fillStyle="#000";x.textBaseline="middle";
   lines.forEach(function(l,k){x.fillText(l,18,30+k*36,bw-30)});
-  var d=x.getImageData(0,0,bw,bh).data;for(i=0;i<bw*bh;i++)out[((i/bw)|0)*W+i%bw]=d[4*i]<128?1:0}
+  capBox={x:Math.round(C.x*(W-bw)),y:Math.round(C.y*(H-bh)),w:bw,h:bh};return c}
+function caption(out,W,H){
+  capBox=null;var c=lettering(W,H);if(!c)return;
+  var b=capBox,d=c.getContext("2d").getImageData(0,0,b.w,b.h).data;
+  for(var y=0;y<b.h;y++)for(var x=0;x<b.w;x++)out[(b.y+y)*W+b.x+x]=d[4*(y*b.w+x)]<128?1:0}
 // ---- Ways of faking grey. g is 0 (black) to 255 (white); out gets 1 for ink
 var KERNELS={photo:[[1,0,7/16],[-1,1,3/16],[0,1,5/16],[1,1,1/16]],atkinson:[[1,0,1/8],[2,0,1/8],[-1,1,1/8],[0,1,1/8],[1,1,1/8],[0,2,1/8]]};
 var tiles={};
@@ -176,13 +201,13 @@ function dither(kind,g,out,W,H){
   for(y=0;y<H;y++)for(x=0;x<W;x++){i=y*W+x;var hit=g[i]<128,e=g[i]-(hit?0:255);out[i]=hit?1:0;
     for(k=0;k<K.length;k++){var X=x+K[k][0],Y=y+K[k][1];if(X>=0&&X<W&&Y<H)g[Y*W+X]+=e*K[k][2]}}}
 function render(){
-  if(!pic)return;
+  tools();if(!layers.length){blank();return}
   var f=panel(),W=f.W,H=f.H;
   if(H>12000){bits=null;$("print").disabled=true;say("That would be over a metre long. Try Turn 90\u00b0 or a panel shape.");return}
-  var L=canvas(W,H),lx=L.getContext("2d");place(lx,f);
-  var ld=lx.getImageData(0,0,W,H).data,n=W*H,i,m=new Uint8Array(n),N=0,sx=0,sy=0;
-  for(i=0;i<n;i++)if(ld[4*i+3]>127){m[i]=1;N++;sx+=i%W;sy+=(i/W)|0}
-  if(!N){bits=null;$("print").disabled=true;rough();$("size").textContent="The picture is off the panel. Tap Reset position.";return}
+  var n=W*H,i,m=new Uint8Array(n),N=0,sx=0,sy=0,masks=[],L=canvas(W,H),lx=L.getContext("2d"),one=canvas(W,H),ox=one.getContext("2d");
+  layers.forEach(function(l){ox.clearRect(0,0,W,H);place(ox,f,l);lx.drawImage(one,0,0);
+    var d=ox.getImageData(0,0,W,H).data,a=new Uint8Array(n);for(var i=0;i<n;i++)if(d[4*i+3]>127){a[i]=1;if(!m[i]){m[i]=1;N++;sx+=i%W;sy+=(i/W)|0}}masks.push(a)});
+  if(!N){bits=null;$("print").disabled=true;rough();$("size").textContent="The picture is off the panel. Tap Reset.";return}
   var c=canvas(W,H),x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,W,H);x.drawImage(L,0,0);
   var g=grey(x,W,H),style=$("style").value,kind=$("bg").value,line=style=="line",e=1/+$("gamma").value,out=new Uint8Array(n);
   if(line){var t=230-70*+$("gamma").value*.8;for(i=0;i<n;i++)out[i]=g[i]<t?1:0}
@@ -194,32 +219,25 @@ function render(){
     for(i=0;i<n;i++)g[i]=255*Math.pow(Math.min(1,Math.max(0,(g[i]-lo)/(hi-lo))),e);
     dither(style,g,out,W,H);
   }
-  if(kind&&N<n){ // backdrop, then a white edge and black outline round the cut-out
-    var back=backdrop(kind,W,H,sx/N,sy/N),dist=gap(m,W,H);
-    for(i=0;i<n;i++)if(!m[i])out[i]=dist[i]<8?0:dist[i]<12?1:back[i]}
+  backing=null;var back=kind&&N<n?backdrop(kind,W,H,sx/N,sy/N):null;
+  if(back){backing=canvas(W,H);var bx=backing.getContext("2d"),bi=bx.createImageData(W,H);for(i=0;i<n;i++){bi.data[4*i]=bi.data[4*i+1]=bi.data[4*i+2]=back[i]?0:255;bi.data[4*i+3]=255}bx.putImageData(bi,0,0)}
+  // work down from the top picture: each point belongs to the first picture, or picture edge, that covers it
+  var done=new Uint8Array(n),edge=$("edge").value;
+  for(var k2=layers.length-1;k2>=0;k2--){var mk=masks[k2],ring=edge&&(back||k2>0),dist=ring?gap(mk,W,H):null;
+    for(i=0;i<n;i++)if(!done[i]){if(mk[i])done[i]=1;else if(ring&&dist[i]<12){out[i]=dist[i]<8?0:1;done[i]=1}}}
+  if(back)for(i=0;i<n;i++)if(!done[i])out[i]=back[i];
   if(kind||style=="comic")for(i=0;i<n;i++){var fx=i%W,fy=(i/W)|0;if(fx<5||fy<5||fx>=W-5||fy>=H-5)out[i]=1} // panel frame
   caption(out,W,H);
   bits={w:W,h:H,px:out};
   var s=$("c"),im;s.width=W;s.height=H;im=s.getContext("2d").createImageData(W,H);
   for(i=0;i<n;i++){im.data[4*i]=im.data[4*i+1]=im.data[4*i+2]=out[i]?0:255;im.data[4*i+3]=255}
-  s.getContext("2d").putImageData(im,0,0);s.style.display="block";$("hint").style.display="none";
+  s.getContext("2d").putImageData(im,0,0);marker(s.getContext("2d"),f);s.style.display="block";$("hint").style.display="none";
   $("size").textContent="Prints "+(W/300*2.54).toFixed(1)+" x "+(H/300*2.54).toFixed(1)+" cm";
   if(!busy)$("print").disabled=false}
 function later(){clearTimeout(timer);timer=setTimeout(render,120)}
-// Every black dot in a row draws current at the same moment, so a solid row is the hardest thing to print.
-// Low power uses heat 2 (used by another project on a real M02 Pro) and caps each row at 40% black.
-function ease(b){if($("power").value!="low"||b.raw)return b;
-  var cap=b.w*.4,o=b.px.slice(),t=tiles.blue||(tiles.blue=blueNoise());
-  for(var y=0;y<b.h;y++){var n=0,x;for(x=0;x<b.w;x++)n+=o[y*b.w+x];
-    if(n>cap)for(x=0;x<b.w;x++)if(t.t[(y%64)*64+x%64]/255>cap/n)o[y*b.w+x]=0}
-  return{w:b.w,h:b.h,px:o,heat:2}}
-function powerTest(){ // bars from 10% to 100% of the width: the last one printed shows what the battery can manage
-  var W=576,H=10*56+20,c=canvas(W,H),x=c.getContext("2d"),k;x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";x.font="bold 22px sans-serif";x.textBaseline="top";
-  for(k=1;k<=10;k++){x.fillText(k*10+"%",6,(k-1)*56+8);x.fillRect(0,(k-1)*56+36,Math.round(W*k/10),12)}
-  var g=grey(x,W,H),o=new Uint8Array(W*H);for(k=0;k<o.length;k++)o[k]=g[k]<128?1:0;return{w:W,h:H,px:o,raw:true}}
 function makeRuler(){var W=+$("width").value,H=190,c=canvas(W,H),x=c.getContext("2d"),i;
-  x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";
-  for(i=0;i<W;i+=12)x.fillRect(i,10,2,i%48?16:46);
+  x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";x.fillRect(0,10,W,3);
+  for(i=0;i<W;i+=12)x.fillRect(i,10,2,i%48?20:46);
   x.font="bold 20px sans-serif";x.textAlign="center";for(i=48;i<W-24;i+=48)x.fillText(i,i,78);
   x.fillRect(0,95,8,85);x.fillRect(W-8,95,8,85);
   x.textAlign="left";x.fillText("< LEFT EDGE",18,145);x.textAlign="right";x.fillText("RIGHT EDGE "+W+" >",W-18,145);
@@ -248,7 +266,7 @@ var logs=[],t0=Date.now(),lines=0;try{logs=JSON.parse(localStorage.getItem("log"
 function log(s){logs.push("+"+((Date.now()-t0)/1000).toFixed(3)+" "+s);if(logs.length>900)logs.splice(0,logs.length-900)}
 function flush(){$("log").value=logs.join("\n");$("log").scrollTop=1e9;try{localStorage.setItem("log",JSON.stringify(logs))}catch(e){}}
 // Read-only status questions, each tested by other projects on a real M02 Pro. Never add others: some codes brick these printers.
-var ASK={firmware:7,battery:8,paper:17,lid:18,temperature:19},info={},gone=0;
+var replies=0,ASK={firmware:7,battery:8,paper:17,lid:18,temperature:19},info={},gone=0;
 function decode(v){ // 1A tt vv replies -> words
   if(v[0]!=26||v.length<3)return "";var n=v[2];
   if(v[1]==4){info.battery=n>=161&&n<=163?"LOW":n+"%";return "battery "+info.battery}
@@ -257,16 +275,13 @@ function decode(v){ // 1A tt vv replies -> words
   if(v[1]==3){info.temperature=n==168?"ok":n==169?"TOO HOT":"code "+n.toString(16);return "temperature "+info.temperature}
   if(v[1]==7){info.firmware=[].slice.call(v,2).join(".");return "firmware "+info.firmware}
   if(v[1]==15)return "print finished";return "unknown reply"}
-async function ask(when){ // one at a time, before or after a job, never during one
+async function ask(when){ // one at a time, only from the Check printer button, never around a job
   info={};log("-- status "+when);
   for(var k in ASK){if(!device||!device.gatt.connected)break;try{await put(new Uint8Array([31,17,ASK[k]]))}catch(e){log("ask "+k+" failed: "+why(e))}await sleep(180)}
   var s=Object.keys(info).map(function(k){return k+" "+info[k]}).join(", ")||"no answers";log("status "+when+": "+s);return s}
-function inkAt(b,y){var n=0;if(y<0||y>=b.h)return 0;for(var x=0;x<b.w;x++)n+=b.px[y*b.w+x];return Math.round(n/b.w*100)}
-var live=0,replyCh=null,replyFn=null,replies=0;
-function listen(){var me=++live;return function(e){if(me==live)onReply(e)}} // older listeners go quiet, so no signal counts twice
 function onReply(e){var v=e.target&&e.target.value,s="";if(!v)return;if(!v.getUint8)v=new DataView(v.buffer||v);for(var i=0;i<v.byteLength;i++)s+=("0"+v.getUint8(i).toString(16)).slice(-2);
-  var raw=[];for(i=0;i<v.byteLength;i++)raw.push(v.getUint8(i));if(raw[0]==26)log("<< "+s+"  "+decode(raw));else if(!/^(0101)+$/.test(s))log("<< "+s);
-  if(/^(0101)+$/.test(s)){credits=Math.min(4,credits+s.length/4);replies+=s.length/4;heard=true;if(wake)wake()}else if(s.indexOf("1a0f0c")>=0)finished=true}
+  if(s=="0101")replies++;else{var raw=[];for(i=0;i<v.byteLength;i++)raw.push(v.getUint8(i));log("<< "+s+"  "+(raw[0]==26?decode(raw):""))}
+  if(s=="0101")credits++;else if(s.indexOf("1a0f0c")>=0)finished=true}
 async function connect(){
   if(device&&device.gatt.connected&&write)return;
   if(!navigator.bluetooth)throw Error("This browser has no Bluetooth. Open this page in Bluefy.");
@@ -285,57 +300,40 @@ async function connect(){
     var s=await pick(function(){return g.getPrimaryService(SVC)},function(){return g.getPrimaryServices()},SVC,"Print service");
     var w=await pick(function(){return s.getCharacteristic(WR)},function(){return s.getCharacteristics()},WR,"Print channel");
     try{var n=await pick(function(){return s.getCharacteristic(NT)},function(){return s.getCharacteristics()},NT,"Reply channel");
-      if(replyCh&&replyFn)try{replyCh.removeEventListener("characteristicvaluechanged",replyFn)}catch(_){}
-      replyCh=n;replyFn=listen();n.addEventListener("characteristicvaluechanged",replyFn);
+      n.addEventListener("characteristicvaluechanged",onReply);
       await within(n.startNotifications(),8000,"Replies");listening=true}catch(e){log("replies unavailable: "+why(e))} // no replies: fixed pacing
-    write=w;log("connected, replies "+(listening?"on":"OFF")+", props "+JSON.stringify(w.properties?{noResp:w.properties.writeWithoutResponse,resp:w.properties.write}:null))
+    write=w;log("connected, replies "+(listening?"on":"OFF"))
   }catch(e){log("connect failed: "+why(e));try{device.gatt.disconnect()}catch(_){}device=null;
     throw Error(why(e)+". Force-quit the Phomemo app, switch the printer off and on, then try again.")}}
 async function put(part){
   if(write.writeValueWithoutResponse){try{return await write.writeValueWithoutResponse(part)}catch(e){if(!write.writeValue)throw Error("Sending: "+why(e))}}
   try{return await write.writeValue(part)}catch(e){throw Error("Sending: "+why(e))}}
-function job(b){var r=b.w/8,o=[27,64,31,17,2,b.heat||4,27,97,b.w<624?1:0],raw=atob(pack(b));
+function job(b){var r=b.w/8,o=[27,64,31,17,2,4,27,97,b.w<624?1:0],raw=atob(pack(b));
   for(var t=0;t<b.h;t+=255){var n=Math.min(255,b.h-t);o.push(29,118,48,0,r,0,n,0);
     for(var i=t*r;i<(t+n)*r;i++)o.push(raw.charCodeAt(i))}
   o.push(27,100,3);return new Uint8Array(o)}
-// The head must never run dry: if data arrives below about 7 KB/s the paper stops and starts, which
-// prints as dark and light bands. So send the moment the printer has room, with no polling.
-var wake=null,heard=false;
-function room(ms){if(credits>0)return Promise.resolve(true);
-  return new Promise(function(ok){var t=setTimeout(function(){wake=null;ok(false)},ms);wake=function(){clearTimeout(t);wake=null;ok(true)}})}
 async function transmit(b){
-  var fast=$("speed").value=="fast",size=fast?182:128,gap=20; // never quicker than one packet per 20 ms, whatever the printer says
-  var j=job(b),paced=listening,shown=-1,t,start=Date.now(),next=start,waits=0,sent=0;
-  await sleep(300);await ask("before");
-  log("job "+b.w+"x"+b.h+" "+$("style").value+(b.raw?" (power test)":"")+" bg:"+($("bg").value||"none")+" power:"+$("power").value+" speed:"+$("speed").value+" bytes:"+j.length);
-  var peak=0;for(t=0;t<b.h;t++)peak=Math.max(peak,inkAt(b,t));
-  var top=[];for(t=0;t<Math.min(40,b.h);t++)top.push(inkAt(b,t));log("ink % rows 0-39: "+top.join(" ")+" | darkest row "+peak);
-  start=Date.now();next=start;credits=fast?4:2;finished=heard=false;replies=0; // gentle keeps half the printer's buffer free
-  function stats(){return(Math.min(i,j.length)/1000).toFixed(1)+" KB sent, "+sent+" packets, "+replies+" replies, battery "+(info.battery||"?")}
-  function died(){var y=Math.max(0,Math.floor((replies*size-17)/(b.w/8))),near=[];for(var q=Math.max(0,y-3);q<y+8&&q<b.h;q++)near.push(q+":"+inkAt(b,q));
-    log("!! DIED "+(Date.now()-start)+" ms in, about row "+y+" of "+b.h+". ink % near there "+near.join(" ")+" | "+stats())}
+  var j=job(b),size=listening?182:128,paced=listening,shown=-1,t;credits=4;finished=false;
+  var start=Date.now(),sent=0,blind=0,slow=0,w0;replies=0;log("job "+b.w+"x"+b.h+" "+$("style").value+" bg:"+($("bg").value||"none")+" bytes:"+j.length+" packet:"+size);
+  function stats(){return(Math.min(i,j.length)/1000).toFixed(1)+" KB, "+sent+" packets, "+replies+" replies"}
   for(var i=0;i<j.length;){
-    if(paced){
-      if(credits<1){t=Date.now();
-        if(!await room(heard?8000:1500))paced=false; // once it has replied, silence means it is busy
-        if(Date.now()-t>150)waits++}
-      if(paced)credits--;if(!fast&&credits>1)credits=1}
-    t=next-Date.now();if(t>0)await sleep(t);next=Date.now()+gap;
-    if(!device.gatt.connected){died();throw Error("The printer switched off or disconnected ("+stats()+")")}
-    var part=j.slice(i,i+(paced?size:128));
-    var w0=Date.now();
-    try{await put(part)}catch(e){died();throw Error(why(e)+" ("+stats()+")")}
-    i+=part.length;sent++;if(sent<=40||sent%25==0)log(">> #"+sent+" "+part.length+"B in "+(Date.now()-w0)+"ms, room "+credits+", replies "+replies);
-    var p=Math.floor(Math.min(1,i/j.length)*20)*5;if(p!=shown)say("Printing "+(shown=p)+"%")}
-  var rate=(j.length/Math.max(1,Date.now()-start)).toFixed(1)+" KB/s, "+(paced?"printer-paced":"timed")+", "+sent+" packets, "+replies+" replies"+(waits?", "+waits+" pause"+(waits>1?"s":""):"");
+    w0=Date.now();
+    if(paced){for(t=Date.now();credits<1&&Date.now()-t<1500;)await sleep(4);if(credits>0)credits--;else{paced=false;size=128;log("no signal for 1.5 s, switching to timed sending at packet "+sent+", replies "+replies)}}
+    if(Date.now()-w0>150){slow++;log("waited "+(Date.now()-w0)+" ms before packet "+(sent+1)+", replies "+replies)}
+    if(!paced)await sleep(30);
+    if(!device.gatt.connected){log("!! DIED "+(Date.now()-start)+" ms in | "+stats());throw Error("The printer switched off or disconnected ("+stats()+")")}
+    var part=j.slice(i,i+size);
+    await put(part);sent++;if(!paced)blind++;if(sent<=12||sent%25==0)log(">> #"+sent+" "+part.length+"B at "+(Date.now()-start)+" ms, room "+credits+", replies "+replies);
+    var p=Math.floor(Math.min(1,(i+=part.length)/j.length)*20)*5;if(p!=shown)say("Printing "+(shown=p)+"%")}
+  var rate=(j.length/Math.max(1,Date.now()-start)).toFixed(1)+" KB/s, "+(blind?blind+" of "+sent+" packets timed":"printer-paced")+", "+replies+" replies"+(slow?", "+slow+" waits":"");log("all sent: "+rate);
   finished=false;var limit=listening?10000+b.h*40:4000;
-  for(t=Date.now();!finished&&Date.now()-t<limit;){if(!device.gatt.connected){died();throw Error("The printer switched off near the end ("+stats()+")")}await sleep(50)}
-  log((finished?"finished":"no finish signal")+", "+rate);await ask("after");
-  return(finished?"Printed":listening?"Sent, but the printer didn't confirm":"Sent to the printer")+" ("+rate+")."}
+  for(t=Date.now();!finished&&Date.now()-t<limit;)await sleep(50);
+  log(finished?"finished":"no finish signal");
+  return(finished?"Printed":listening?"Sent, but the printer didn't confirm. Check paper and battery":"Sent to the printer")+" ("+rate+")."}
 async function send(b){
-  if(busy||!b)return;busy=true;$("print").disabled=$("ruler").disabled=$("ptest").disabled=true;
-  try{await connect();say(await transmit(ease(b)))}catch(e){log("problem: "+why(e));say("Problem: "+why(e))}
-  flush();busy=false;$("ruler").disabled=$("ptest").disabled=false;$("print").disabled=!bits}
+  if(busy||!b)return;busy=true;$("print").disabled=$("ruler").disabled=true;
+  try{await connect();say(await transmit(b))}catch(e){log("problem: "+why(e));say("Problem: "+why(e))}
+  flush();busy=false;$("ruler").disabled=false;$("print").disabled=!bits}
 function open(blob){if(!blob)return;var im=new Image(),rd=new FileReader();
   im.onload=function(){take(im)};im.onerror=function(){say("Couldn't open that image.")};
   rd.onload=function(){im.src=rd.result};rd.readAsDataURL(blob)}
@@ -357,44 +355,60 @@ $("drop").addEventListener("input",function(){var g=this.querySelector("img"),me
 // ---- Fingers on the preview: one drags, two resize and twist
 var tips={},base=null,frame=0;
 function spots(){return Object.keys(tips).map(function(k){return tips[k]})}
+var down=null;
 function grab(){var p=spots();if(!p.length){base=null;return}
-  var a=p[0],b=p[1]||p[0];base={x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(b.x-a.x,b.y-a.y),t:Math.atan2(b.y-a.y,b.x-a.x),two:p.length>1,T:{x:T.x,y:T.y,s:T.s,a:T.a}}}
+  var a=p[0],b=p[1]||p[0];base={x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(b.x-a.x,b.y-a.y),t:Math.atan2(b.y-a.y,b.x-a.x),two:p.length>1,T:{x:cur.T.x,y:cur.T.y,s:cur.T.s,a:cur.T.a}}}
 var cv=$("c");
-cv.addEventListener("pointerdown",function(e){if(!pic)return;e.preventDefault();try{cv.setPointerCapture(e.pointerId)}catch(_){}
-  if(spots().length<2){tips[e.pointerId]={x:e.clientX,y:e.clientY};grab()}});
+cv.addEventListener("pointerdown",function(e){if(!layers.length)return;e.preventDefault();try{cv.setPointerCapture(e.pointerId)}catch(_){}
+  if(!spots().length){var r=cv.getBoundingClientRect(),f=panel(),px=(e.clientX-r.left)/r.width*f.W,py=(e.clientY-r.top)/r.height*f.H,b=capBox;
+    var onCap=$("cap").value.trim()&&b&&px>b.x-14&&px<b.x+b.w+14&&py>b.y-14&&py<b.y+b.h+14,l=onCap?null:hit(px,py,f);
+    down={x:e.clientX,y:e.clientY,l:l,far:false,cap:onCap?{x:b.x,y:b.y}:null};if(l&&l.cutout)cur=l;if(!cur)cur=layers[layers.length-1]}
+  if(spots().length<(down.cap?1:2)){tips[e.pointerId]={x:e.clientX,y:e.clientY};if(spots().length>1)down.far=true;grab()}});
 cv.addEventListener("pointermove",function(e){if(!tips[e.pointerId]||!base)return;tips[e.pointerId]={x:e.clientX,y:e.clientY};
+  if(Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)down.far=true;if(!down.far)return;
+  if(down.cap){var q=cv.getBoundingClientRect(),F=panel(),fx=F.W-capBox.w,fy=F.H-capBox.h; // drag the caption; it clicks to the edges
+    var nx=down.cap.x+(e.clientX-down.x)/q.width*F.W,ny=down.cap.y+(e.clientY-down.y)/q.height*F.H;
+    nx=nx<16?0:nx>fx-16?fx:nx;ny=ny<16?0:ny>fy-16?fy:ny;C={x:fx>0?Math.max(0,nx)/fx:0,y:fy>0?Math.max(0,ny)/fy:0};
+    if(!frame)frame=requestAnimationFrame(function(){frame=0;if(base)rough()});return}
   var p=spots(),a=p[0],b=p[1]||p[0],r=cv.getBoundingClientRect(),B=base.T,mx=(a.x+b.x)/2,my=(a.y+b.y)/2,k=1,t=0;
   if(base.two&&base.d>10){k=Math.hypot(b.x-a.x,b.y-a.y)/base.d;t=Math.atan2(b.y-a.y,b.x-a.x)-base.t}
   var s=Math.min(8,Math.max(.15,B.s*k)),ang=B.a+t,near=Math.round(ang/(Math.PI/2))*Math.PI/2;if(Math.abs(ang-near)<.06)ang=near; // click to level
   k=s/B.s;t=ang-B.a;
   // keep the point between the fingers under the fingers
   var ox=B.x*r.width-(base.x-r.left),oy=B.y*r.height-(base.y-r.top),co=Math.cos(t)*k,si=Math.sin(t)*k;
-  T={x:(mx-r.left+ox*co-oy*si)/r.width,y:(my-r.top+ox*si+oy*co)/r.height,s:s,a:ang};
+  cur.T={x:(mx-r.left+ox*co-oy*si)/r.width,y:(my-r.top+ox*si+oy*co)/r.height,s:s,a:ang};
   if(!frame)frame=requestAnimationFrame(function(){frame=0;if(base)rough()})});
-function lift(e){if(!tips[e.pointerId])return;delete tips[e.pointerId];grab();if(!base){cancelAnimationFrame(frame);frame=0;render()}}
+function lift(e){if(!tips[e.pointerId])return;delete tips[e.pointerId];grab();if(!base){cancelAnimationFrame(frame);frame=0;
+  if(down&&!down.far&&down.l)cur=down.l; // a plain tap can also select the photo at the back
+  render()}}
 ["pointerup","pointercancel"].forEach(function(k){cv.addEventListener(k,lift)});
 ["touchstart","touchmove","gesturestart"].forEach(function(k){cv.addEventListener(k,function(e){e.preventDefault()},{passive:false})});
-$("rot").onclick=function(){rot=(rot+1)%4;render()};
-$("reset").onclick=function(){rot=0;T={x:.5,y:.5,s:1,a:0};render()};
-$("trim").onchange=function(){crop();render()};
-$("style").onchange=$("width").onchange=$("shape").onchange=render;$("gamma").oninput=$("cap").oninput=$("fine").oninput=later;
+$("rot").onclick=function(){if(cur){cur.rot=(cur.rot+1)%4;render()}};
+$("flip").onclick=function(){if(cur){cur.flip=!cur.flip;render()}};
+$("reset").onclick=function(){if(cur){cur.rot=0;cur.flip=false;cur.T={x:.5,y:.5,s:cur==layers[0]?1:.55,a:0};render()}};
+$("dup").onclick=function(){if(!cur)return;if(!cur.cutout){say("Only cut-outs can be duplicated.");return}if(layers.length>=8){say("That's the limit of 8 pictures.");return}
+  var o=cur,l={full:o.full,pic:o.pic,cutout:true,rot:o.rot,flip:o.flip,T:{x:o.T.x>.6?o.T.x-.2:o.T.x+.2,y:Math.min(.9,o.T.y+.05),s:o.T.s,a:o.T.a}};layers.push(l);cur=l;render()};
+$("front").onclick=function(){if(!cur||!cur.cutout)return;layers.splice(layers.indexOf(cur),1);layers.push(cur);render()};
+$("del").onclick=function(){if(!cur)return;layers.splice(layers.indexOf(cur),1);cur=layers[layers.length-1]||null;render()};
+$("clear").onclick=function(){if(layers.length){cleared={l:layers,c:cur,t:$("cap").value,C:C};layers=[];cur=null;$("cap").value="";C={x:0,y:0};if(!busy)say("Cleared. Your settings are kept.")}
+  else if(cleared){layers=cleared.l;cur=cleared.c;$("cap").value=cleared.t;C=cleared.C;cleared=null}
+  render()};
+$("trim").onchange=function(){layers.forEach(crop);render()};
+$("style").onchange=$("width").onchange=$("shape").onchange=render;$("edge").onchange=render;$("gamma").oninput=$("cap").oninput=$("fine").oninput=later;
 $("style").addEventListener("change",function(){$("fineRow").style.display=this.value=="comic"||this.value=="engrave"?"block":"none"});
-$("bg").onchange=function(){render();if(this.value&&pic&&!cutout&&!busy)say("Backgrounds show behind cut-outs. In Photos, touch and hold the subject, tap Copy, then Paste here.")};
-$("print").onclick=function(){clearTimeout(timer);render();send(bits)};$("ruler").onclick=function(){send(makeRuler())};$("check").onclick=async function(){if(busy)return;busy=true;$("print").disabled=$("ruler").disabled=$("ptest").disabled=true;
-  try{await connect();say("Printer says: "+await ask("check"))}catch(e){log("problem: "+why(e));say("Problem: "+why(e))}
-  flush();busy=false;$("ruler").disabled=$("ptest").disabled=false;$("print").disabled=!bits};
-$("copylog").onclick=async function(){try{await navigator.clipboard.writeText($("log").value);say("Log copied. Paste it into the chat.")}catch(e){$("log").focus();$("log").select();say("Touch the selected text and tap Copy.")}};
-$("clearlog").onclick=function(){logs=[];flush()};
-log("==== page opened "+new Date().toISOString().slice(0,19)+" v10 "+navigator.userAgent);flush();
-$("ptest").onclick=function(){send(powerTest())};
+$("bg").onchange=function(){render();if(this.value&&layers[0]&&!layers[0].cutout&&!busy)say("Backgrounds show behind cut-outs. In Photos, touch and hold the subject, tap Copy, then Paste here.")};
+tools();
+$("print").onclick=function(){clearTimeout(timer);render();send(bits)};$("ruler").onclick=function(){send(makeRuler())};
 if(!navigator.bluetooth)say("Open this page in Bluefy: this browser has no Bluetooth.");
 function pin(on){document.body.className=on?"pinned":"";$("pin").textContent=on?"Unpin picture":"Pin picture";$("pin").setAttribute("aria-pressed",on)}
 $("pin").onclick=function(){var on=!document.body.className;pin(on);try{localStorage.setItem("pin",on?"1":"0")}catch(e){}};
 try{pin(localStorage.getItem("pin")!="0")}catch(e){pin(true)}
-try{$("power").value=localStorage.getItem("power")||"low"}catch(e){}
-$("power").onchange=function(){try{localStorage.setItem("power",this.value)}catch(e){}};
-try{$("speed").value=localStorage.getItem("speed")||"gentle"}catch(e){}
-$("speed").onchange=function(){try{localStorage.setItem("speed",this.value)}catch(e){}};
+$("check").onclick=async function(){if(busy)return;busy=true;$("print").disabled=$("ruler").disabled=true;
+  try{await connect();say("Printer says: "+await ask("check"))}catch(e){log("problem: "+why(e));say("Problem: "+why(e))}
+  flush();busy=false;$("ruler").disabled=false;$("print").disabled=!bits};
+$("copylog").onclick=async function(){try{await navigator.clipboard.writeText($("log").value);say("Log copied. Paste it into the chat.")}catch(e){$("log").focus();$("log").select();say("Touch the selected text and tap Copy.")}};
+$("clearlog").onclick=function(){logs=[];flush()};
+log("==== page opened "+new Date().toISOString().slice(0,19)+" v12 "+navigator.userAgent);flush();
 try{$("width").value=localStorage.getItem("w")||"576"}catch(e){}
 $("width").addEventListener("change",function(){try{localStorage.setItem("w",this.value)}catch(e){}});
 </script></body></html>
