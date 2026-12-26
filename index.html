@@ -38,9 +38,13 @@ button:disabled{opacity:.4}
 <label class="f">Caption box (optional)<input type="text" id="cap" maxlength="120" placeholder="Meanwhile, in Kingston..." autocomplete="off" style="min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;padding:0 12px"></label>
 <label class="f">Lightness<input type="range" id="gamma" min="0.6" max="2.4" step="0.1" value="1.3"></label>
 <label class="f">Blank borders<select id="trim"><option value="">Keep</option><option value="1">Trim, so the content fills the paper</option></select></label>
+<label class="f">Print power<select id="power"><option value="low">Low: less heat, solid black thinned</option><option value="normal">Normal: darkest</option></select></label>
 <label class="f">Sending speed<select id="speed"><option value="gentle">Gentle: safest, may show faint bands</option><option value="fast">Fast: smoother, if your printer copes</option></select></label>
 <label class="f">Print width<select id="width"><option value="576">576 dots: 48 mm, full width</option><option value="624">624 dots: only if your ruler shows it fits</option></select></label>
-<button id="ruler" style="width:100%">Print width ruler</button>
+<div class="row"><button id="ruler">Print width ruler</button><button id="ptest">Print power test</button></div>
+<details id="dbg"><summary style="min-height:44px;padding:10px 0;font-size:15px">Debug log</summary>
+<div class="row"><button id="check">Check printer</button><button id="copylog">Copy log</button><button id="clearlog">Clear</button></div>
+<textarea id="log" readonly aria-label="Debug log" style="width:100%;height:240px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:12px/1.45 ui-monospace,Menlo,monospace;padding:8px"></textarea></details>
 <div id="bar"><div id="msg" role="status">Print the ruler first to check your width.</div><button id="print" disabled>Print</button></div>
 <script>
 var $=function(i){return document.getElementById(i)},pic=null,cutout=false,rot=0,T={x:.5,y:.5,s:1,a:0},bits=null,busy=false,timer=0;
@@ -202,9 +206,20 @@ function render(){
   $("size").textContent="Prints "+(W/300*2.54).toFixed(1)+" x "+(H/300*2.54).toFixed(1)+" cm";
   if(!busy)$("print").disabled=false}
 function later(){clearTimeout(timer);timer=setTimeout(render,120)}
+// Every black dot in a row draws current at the same moment, so a solid row is the hardest thing to print.
+// Low power uses heat 2 (used by another project on a real M02 Pro) and caps each row at 40% black.
+function ease(b){if($("power").value!="low"||b.raw)return b;
+  var cap=b.w*.4,o=b.px.slice(),t=tiles.blue||(tiles.blue=blueNoise());
+  for(var y=0;y<b.h;y++){var n=0,x;for(x=0;x<b.w;x++)n+=o[y*b.w+x];
+    if(n>cap)for(x=0;x<b.w;x++)if(t.t[(y%64)*64+x%64]/255>cap/n)o[y*b.w+x]=0}
+  return{w:b.w,h:b.h,px:o,heat:2}}
+function powerTest(){ // bars from 10% to 100% of the width: the last one printed shows what the battery can manage
+  var W=576,H=10*56+20,c=canvas(W,H),x=c.getContext("2d"),k;x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";x.font="bold 22px sans-serif";x.textBaseline="top";
+  for(k=1;k<=10;k++){x.fillText(k*10+"%",6,(k-1)*56+8);x.fillRect(0,(k-1)*56+36,Math.round(W*k/10),12)}
+  var g=grey(x,W,H),o=new Uint8Array(W*H);for(k=0;k<o.length;k++)o[k]=g[k]<128?1:0;return{w:W,h:H,px:o,raw:true}}
 function makeRuler(){var W=+$("width").value,H=190,c=canvas(W,H),x=c.getContext("2d"),i;
-  x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";x.fillRect(0,10,W,3);
-  for(i=0;i<W;i+=12)x.fillRect(i,10,2,i%48?20:46);
+  x.fillStyle="#fff";x.fillRect(0,0,W,H);x.fillStyle="#000";
+  for(i=0;i<W;i+=12)x.fillRect(i,10,2,i%48?16:46);
   x.font="bold 20px sans-serif";x.textAlign="center";for(i=48;i<W-24;i+=48)x.fillText(i,i,78);
   x.fillRect(0,95,8,85);x.fillRect(W-8,95,8,85);
   x.textAlign="left";x.fillText("< LEFT EDGE",18,145);x.textAlign="right";x.fillText("RIGHT EDGE "+W+" >",W-18,145);
@@ -228,9 +243,29 @@ async function pick(direct,list,id,what){ // ask by id first, then search everyt
   throw Error(what+" not found (saw "+(seen.join(", ")||"nothing")+")")}
 var device=null,write=null,listening=false,credits=0,finished=false;
 function sleep(ms){return new Promise(function(f){setTimeout(f,ms)})}
+// ---- Debug log: kept on this phone only, survives a reload
+var logs=[],t0=Date.now(),lines=0;try{logs=JSON.parse(localStorage.getItem("log")||"[]")}catch(e){}
+function log(s){logs.push("+"+((Date.now()-t0)/1000).toFixed(3)+" "+s);if(logs.length>900)logs.splice(0,logs.length-900)}
+function flush(){$("log").value=logs.join("\n");$("log").scrollTop=1e9;try{localStorage.setItem("log",JSON.stringify(logs))}catch(e){}}
+// Read-only status questions, each tested by other projects on a real M02 Pro. Never add others: some codes brick these printers.
+var ASK={firmware:7,battery:8,paper:17,lid:18,temperature:19},info={},gone=0;
+function decode(v){ // 1A tt vv replies -> words
+  if(v[0]!=26||v.length<3)return "";var n=v[2];
+  if(v[1]==4){info.battery=n>=161&&n<=163?"LOW":n+"%";return "battery "+info.battery}
+  if(v[1]==6){info.paper=n==137?"in":n==136?"OUT":"?"+n;return "paper "+info.paper}
+  if(v[1]==5){info.lid=n==152?"closed":n==153?"OPEN":"?"+n;return "lid "+info.lid}
+  if(v[1]==3){info.temperature=n==168?"ok":n==169?"TOO HOT":"code "+n.toString(16);return "temperature "+info.temperature}
+  if(v[1]==7){info.firmware=[].slice.call(v,2).join(".");return "firmware "+info.firmware}
+  if(v[1]==15)return "print finished";return "unknown reply"}
+async function ask(when){ // one at a time, before or after a job, never during one
+  info={};log("-- status "+when);
+  for(var k in ASK){if(!device||!device.gatt.connected)break;try{await put(new Uint8Array([31,17,ASK[k]]))}catch(e){log("ask "+k+" failed: "+why(e))}await sleep(180)}
+  var s=Object.keys(info).map(function(k){return k+" "+info[k]}).join(", ")||"no answers";log("status "+when+": "+s);return s}
+function inkAt(b,y){var n=0;if(y<0||y>=b.h)return 0;for(var x=0;x<b.w;x++)n+=b.px[y*b.w+x];return Math.round(n/b.w*100)}
 var live=0,replyCh=null,replyFn=null,replies=0;
 function listen(){var me=++live;return function(e){if(me==live)onReply(e)}} // older listeners go quiet, so no signal counts twice
 function onReply(e){var v=e.target&&e.target.value,s="";if(!v)return;if(!v.getUint8)v=new DataView(v.buffer||v);for(var i=0;i<v.byteLength;i++)s+=("0"+v.getUint8(i).toString(16)).slice(-2);
+  var raw=[];for(i=0;i<v.byteLength;i++)raw.push(v.getUint8(i));if(raw[0]==26)log("<< "+s+"  "+decode(raw));else if(!/^(0101)+$/.test(s))log("<< "+s);
   if(/^(0101)+$/.test(s)){credits=Math.min(4,credits+s.length/4);replies+=s.length/4;heard=true;if(wake)wake()}else if(s.indexOf("1a0f0c")>=0)finished=true}
 async function connect(){
   if(device&&device.gatt.connected&&write)return;
@@ -239,7 +274,8 @@ async function connect(){
     // Show every device: Bluefy's filtered list came up without the printer.
     try{device=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:[SVC]})}
     catch(e){throw Error("No printer picked ("+why(e)+"). Tap again and choose M02 Pro.")}}
-  write=null;listening=false;
+  write=null;listening=false;log("== connect to "+(device.name||"?"));
+  if(!device.heardGone){device.heardGone=true;try{device.addEventListener("gattserverdisconnected",function(){gone=Date.now();log("!! disconnected event")})}catch(e){}}
   try{
     var g;
     for(var go=1;;go++){say(go>1?"Connecting, second try...":"Connecting...");
@@ -251,14 +287,14 @@ async function connect(){
     try{var n=await pick(function(){return s.getCharacteristic(NT)},function(){return s.getCharacteristics()},NT,"Reply channel");
       if(replyCh&&replyFn)try{replyCh.removeEventListener("characteristicvaluechanged",replyFn)}catch(_){}
       replyCh=n;replyFn=listen();n.addEventListener("characteristicvaluechanged",replyFn);
-      await within(n.startNotifications(),8000,"Replies");listening=true}catch(e){} // no replies: fixed pacing
-    write=w
-  }catch(e){try{device.gatt.disconnect()}catch(_){}device=null;
+      await within(n.startNotifications(),8000,"Replies");listening=true}catch(e){log("replies unavailable: "+why(e))} // no replies: fixed pacing
+    write=w;log("connected, replies "+(listening?"on":"OFF")+", props "+JSON.stringify(w.properties?{noResp:w.properties.writeWithoutResponse,resp:w.properties.write}:null))
+  }catch(e){log("connect failed: "+why(e));try{device.gatt.disconnect()}catch(_){}device=null;
     throw Error(why(e)+". Force-quit the Phomemo app, switch the printer off and on, then try again.")}}
 async function put(part){
   if(write.writeValueWithoutResponse){try{return await write.writeValueWithoutResponse(part)}catch(e){if(!write.writeValue)throw Error("Sending: "+why(e))}}
   try{return await write.writeValue(part)}catch(e){throw Error("Sending: "+why(e))}}
-function job(b){var r=b.w/8,o=[27,64,31,17,2,4,27,97,b.w<624?1:0],raw=atob(pack(b));
+function job(b){var r=b.w/8,o=[27,64,31,17,2,b.heat||4,27,97,b.w<624?1:0],raw=atob(pack(b));
   for(var t=0;t<b.h;t+=255){var n=Math.min(255,b.h-t);o.push(29,118,48,0,r,0,n,0);
     for(var i=t*r;i<(t+n)*r;i++)o.push(raw.charCodeAt(i))}
   o.push(27,100,3);return new Uint8Array(o)}
@@ -270,8 +306,14 @@ function room(ms){if(credits>0)return Promise.resolve(true);
 async function transmit(b){
   var fast=$("speed").value=="fast",size=fast?182:128,gap=20; // never quicker than one packet per 20 ms, whatever the printer says
   var j=job(b),paced=listening,shown=-1,t,start=Date.now(),next=start,waits=0,sent=0;
-  await sleep(300);credits=fast?4:2;finished=heard=false;replies=0; // gentle keeps half the printer's buffer free
-  function stats(){return(Math.min(i,j.length)/1000).toFixed(1)+" KB sent, "+sent+" packets, "+replies+" replies"}
+  await sleep(300);await ask("before");
+  log("job "+b.w+"x"+b.h+" "+$("style").value+(b.raw?" (power test)":"")+" bg:"+($("bg").value||"none")+" power:"+$("power").value+" speed:"+$("speed").value+" bytes:"+j.length);
+  var peak=0;for(t=0;t<b.h;t++)peak=Math.max(peak,inkAt(b,t));
+  var top=[];for(t=0;t<Math.min(40,b.h);t++)top.push(inkAt(b,t));log("ink % rows 0-39: "+top.join(" ")+" | darkest row "+peak);
+  start=Date.now();next=start;credits=fast?4:2;finished=heard=false;replies=0; // gentle keeps half the printer's buffer free
+  function stats(){return(Math.min(i,j.length)/1000).toFixed(1)+" KB sent, "+sent+" packets, "+replies+" replies, battery "+(info.battery||"?")}
+  function died(){var y=Math.max(0,Math.floor((replies*size-17)/(b.w/8))),near=[];for(var q=Math.max(0,y-3);q<y+8&&q<b.h;q++)near.push(q+":"+inkAt(b,q));
+    log("!! DIED "+(Date.now()-start)+" ms in, about row "+y+" of "+b.h+". ink % near there "+near.join(" ")+" | "+stats())}
   for(var i=0;i<j.length;){
     if(paced){
       if(credits<1){t=Date.now();
@@ -279,19 +321,21 @@ async function transmit(b){
         if(Date.now()-t>150)waits++}
       if(paced)credits--;if(!fast&&credits>1)credits=1}
     t=next-Date.now();if(t>0)await sleep(t);next=Date.now()+gap;
-    if(!device.gatt.connected)throw Error("The printer switched off or disconnected ("+stats()+")");
+    if(!device.gatt.connected){died();throw Error("The printer switched off or disconnected ("+stats()+")")}
     var part=j.slice(i,i+(paced?size:128));
-    try{await put(part)}catch(e){throw Error(why(e)+" ("+stats()+")")}
-    i+=part.length;sent++;
+    var w0=Date.now();
+    try{await put(part)}catch(e){died();throw Error(why(e)+" ("+stats()+")")}
+    i+=part.length;sent++;if(sent<=40||sent%25==0)log(">> #"+sent+" "+part.length+"B in "+(Date.now()-w0)+"ms, room "+credits+", replies "+replies);
     var p=Math.floor(Math.min(1,i/j.length)*20)*5;if(p!=shown)say("Printing "+(shown=p)+"%")}
   var rate=(j.length/Math.max(1,Date.now()-start)).toFixed(1)+" KB/s, "+(paced?"printer-paced":"timed")+", "+sent+" packets, "+replies+" replies"+(waits?", "+waits+" pause"+(waits>1?"s":""):"");
   finished=false;var limit=listening?10000+b.h*40:4000;
-  for(t=Date.now();!finished&&Date.now()-t<limit;){if(!device.gatt.connected)throw Error("The printer switched off near the end ("+stats()+")");await sleep(50)}
+  for(t=Date.now();!finished&&Date.now()-t<limit;){if(!device.gatt.connected){died();throw Error("The printer switched off near the end ("+stats()+")")}await sleep(50)}
+  log((finished?"finished":"no finish signal")+", "+rate);await ask("after");
   return(finished?"Printed":listening?"Sent, but the printer didn't confirm":"Sent to the printer")+" ("+rate+")."}
 async function send(b){
-  if(busy||!b)return;busy=true;$("print").disabled=$("ruler").disabled=true;
-  try{await connect();say(await transmit(b))}catch(e){say("Problem: "+why(e))}
-  busy=false;$("ruler").disabled=false;$("print").disabled=!bits}
+  if(busy||!b)return;busy=true;$("print").disabled=$("ruler").disabled=$("ptest").disabled=true;
+  try{await connect();say(await transmit(ease(b)))}catch(e){log("problem: "+why(e));say("Problem: "+why(e))}
+  flush();busy=false;$("ruler").disabled=$("ptest").disabled=false;$("print").disabled=!bits}
 function open(blob){if(!blob)return;var im=new Image(),rd=new FileReader();
   im.onload=function(){take(im)};im.onerror=function(){say("Couldn't open that image.")};
   rd.onload=function(){im.src=rd.result};rd.readAsDataURL(blob)}
@@ -336,11 +380,19 @@ $("trim").onchange=function(){crop();render()};
 $("style").onchange=$("width").onchange=$("shape").onchange=render;$("gamma").oninput=$("cap").oninput=$("fine").oninput=later;
 $("style").addEventListener("change",function(){$("fineRow").style.display=this.value=="comic"||this.value=="engrave"?"block":"none"});
 $("bg").onchange=function(){render();if(this.value&&pic&&!cutout&&!busy)say("Backgrounds show behind cut-outs. In Photos, touch and hold the subject, tap Copy, then Paste here.")};
-$("print").onclick=function(){clearTimeout(timer);render();send(bits)};$("ruler").onclick=function(){send(makeRuler())};
+$("print").onclick=function(){clearTimeout(timer);render();send(bits)};$("ruler").onclick=function(){send(makeRuler())};$("check").onclick=async function(){if(busy)return;busy=true;$("print").disabled=$("ruler").disabled=$("ptest").disabled=true;
+  try{await connect();say("Printer says: "+await ask("check"))}catch(e){log("problem: "+why(e));say("Problem: "+why(e))}
+  flush();busy=false;$("ruler").disabled=$("ptest").disabled=false;$("print").disabled=!bits};
+$("copylog").onclick=async function(){try{await navigator.clipboard.writeText($("log").value);say("Log copied. Paste it into the chat.")}catch(e){$("log").focus();$("log").select();say("Touch the selected text and tap Copy.")}};
+$("clearlog").onclick=function(){logs=[];flush()};
+log("==== page opened "+new Date().toISOString().slice(0,19)+" v10 "+navigator.userAgent);flush();
+$("ptest").onclick=function(){send(powerTest())};
 if(!navigator.bluetooth)say("Open this page in Bluefy: this browser has no Bluetooth.");
 function pin(on){document.body.className=on?"pinned":"";$("pin").textContent=on?"Unpin picture":"Pin picture";$("pin").setAttribute("aria-pressed",on)}
 $("pin").onclick=function(){var on=!document.body.className;pin(on);try{localStorage.setItem("pin",on?"1":"0")}catch(e){}};
 try{pin(localStorage.getItem("pin")!="0")}catch(e){pin(true)}
+try{$("power").value=localStorage.getItem("power")||"low"}catch(e){}
+$("power").onchange=function(){try{localStorage.setItem("power",this.value)}catch(e){}};
 try{$("speed").value=localStorage.getItem("speed")||"gentle"}catch(e){}
 $("speed").onchange=function(){try{localStorage.setItem("speed",this.value)}catch(e){}};
 try{$("width").value=localStorage.getItem("w")||"576"}catch(e){}
